@@ -510,13 +510,81 @@ async function seedClear(page, dates) {
     }, dates);
 }
 
+async function openClearAll(root) {
+    await root.getByRole('button', { name: 'Очистить расписание', exact: true }).click();
+    await root.getByRole('button', { name: 'Очистить всё', exact: true }).click();
+}
+
+test('Выбор нескольких дат сохраняет остальные повторы и требует подтверждения после обновления', {
+    skip: !chromium && 'Для проверки нужен Playwright и установленный Chrome', timeout: 45000
+}, async () => {
+    const { browser, page, errors } = await fixture();
+    try {
+        await page.clock.setFixedTime(new Date('2026-12-30T12:00:00+03:00'));
+        await seedClear(page, { source: '2027-01-05', target: '2027-01-07' });
+        await page.getByRole('button', { name: 'Очистить расписание', exact: true }).click();
+        const grid = page.locator('.adeo-clear-calendar');
+        const cells = grid.getByRole('button');
+        await grid.waitFor();
+        assert.equal(await cells.count(), 28);
+        assert.match(await cells.first().getAttribute('aria-label'), /Понедельник, 28.12.2026/);
+        assert.match(await cells.last().getAttribute('aria-label'), /Воскресенье, 24.01.2027/);
+        assert.ok(await grid.locator('[aria-current="date"]').isDisabled());
+        assert.ok(await cells.nth(3).isDisabled());
+        const confirm = page.getByRole('button', { name: 'Подтвердить очистку выбранных дней' });
+        assert.ok(await confirm.isDisabled());
+        const first = grid.getByRole('button', { name: /05.01.2027, 2 записи/ });
+        await first.click();
+        assert.equal(await page.locator('.adeo-schedule-table tbody tr').count(), 2);
+        await first.click();
+        assert.ok(await confirm.isDisabled());
+        await first.click();
+        await grid.getByRole('button', { name: /07.01.2027/ }).click();
+        await page.getByRole('button', { name: 'Очистить всё', exact: true }).click();
+        await page.getByRole('button', { name: 'Конкретные дни' }).click();
+        assert.equal(await page.locator('.adeo-schedule-table tbody tr').count(), 3);
+        await assertDialogFits(page); await captureLayout(page, '12-clear-days');
+        await page.setViewportSize({ width: 375, height: 740 });
+        await assertDialogFits(page); await captureLayout(page, '13-clear-mobile');
+        assert.ok(await grid.evaluate(node => node.scrollWidth <= node.clientWidth));
+        await page.evaluate(() => { window.events.push({ ...window.events[4], id: 8 }); });
+        await confirm.click();
+        await page.getByRole('alert').filter({ hasText: 'Расписание изменилось' }).waitFor();
+        assert.equal(await page.evaluate(() => window.mutations.length), 0);
+        assert.equal(await page.locator('.adeo-schedule-table tbody tr').count(), 4);
+        await confirm.click();
+        await page.getByRole('heading', { name: 'Выбранные дни очищены' }).waitFor();
+        const data = await page.evaluate(() => ({ events: window.events, mutations: window.mutations, refreshed: window.refreshed }));
+        assert.deepEqual(data.mutations.map(item => [item.id, item.future]), [[3, false], [6, false], [5, false], [8, false]]);
+        assert.deepEqual(data.events.map(item => item.id), [1, 2, 4, 7]);
+        assert.equal(data.refreshed, 1);
+        assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+});
+
+test('Выборочная очистка проверяет остаток в выбранные дни', {
+    skip: !chromium && 'Для проверки нужен Playwright и установленный Chrome', timeout: 45000
+}, async () => {
+    const { browser, page, dates, errors } = await fixture();
+    try {
+        await seedClear(page, dates);
+        await page.evaluate(() => { window.calendarProxy.$API.supplier.schedule.remove = async () => ({ data: true }); });
+        await page.getByRole('button', { name: 'Очистить расписание', exact: true }).click();
+        await page.locator('.adeo-clear-calendar').getByRole('button', { name: /, 2 записи$/ }).click();
+        await page.getByRole('button', { name: 'Подтвердить очистку выбранных дней' }).click();
+        await page.getByRole('heading', { name: 'Очистка остановлена' }).waitFor();
+        assert.match(await page.getByRole('alert').textContent(), /остались отправки/);
+        assert.deepEqual(errors, []);
+    } finally { await browser.close(); }
+});
+
 test('Очистка требует подтверждения, удаляет будущее расписание всех складов и сохраняет историю', {
     skip: !chromium && 'Для проверки нужен Playwright и установленный Chrome', timeout: 45000
 }, async () => {
     const { browser, page, dates, errors } = await fixture();
     try {
         await seedClear(page, dates);
-        await page.getByRole('button', { name: 'Очистить всё расписание', exact: true }).click();
+        await openClearAll(page);
         await page.getByRole('heading', { name: 'Очистка всего будущего расписания', exact: true }).waitFor();
         await assertDialogFits(page); await captureLayout(page, '11-clear');
         assert.match(await page.locator('.adeo-schedule-summary').textContent(), /Еженедельных правил: 2.*Разовых записей: 1.*отправок.*4/);
@@ -524,7 +592,7 @@ test('Очистка требует подтверждения, удаляет �
         await page.getByRole('button', { name: 'Отмена', exact: true }).click();
         assert.equal(await page.locator('.adeo-schedule-overlay').count(), 0);
         assert.equal(await page.evaluate(() => window.mutations.length), 0);
-        await page.getByRole('button', { name: 'Очистить всё расписание', exact: true }).click();
+        await openClearAll(page);
         await page.getByRole('button', { name: 'Подтвердить очистку всех складов', exact: true }).click();
         await page.getByRole('heading', { name: 'Будущее расписание очищено', exact: true }).waitFor();
         const data = await page.evaluate(() => ({ events: window.events, mutations: window.mutations, refreshed: window.refreshed }));
@@ -541,7 +609,7 @@ test('При изменении расписания очистка требуе
     const { browser, page, dates, errors } = await fixture();
     try {
         await seedClear(page, dates);
-        await page.getByRole('button', { name: 'Очистить всё расписание', exact: true }).click();
+        await openClearAll(page);
         await page.getByRole('button', { name: 'Подтвердить очистку всех складов', exact: true }).waitFor();
         await page.evaluate(() => { window.events.push({ ...window.events[4], id: 8 }); });
         await page.getByRole('button', { name: 'Подтвердить очистку всех складов', exact: true }).click();
@@ -559,7 +627,7 @@ test('Очистка из мастера не отправляет запрос�
     try {
         await page.getByRole('button', { name: 'Мастер расписания', exact: true }).click();
         const modal = page.getByRole('dialog');
-        await modal.getByRole('button', { name: 'Очистить всё расписание', exact: true }).click();
+        await openClearAll(modal);
         await page.getByRole('heading', { name: 'Очистка всего будущего расписания', exact: true }).waitFor();
         assert.equal(await page.getByRole('button', { name: 'Подтвердить очистку всех складов', exact: true }).count(), 0);
         assert.equal(await page.evaluate(() => window.mutations.length), 0);
@@ -574,7 +642,7 @@ test('Очистка не сообщает об успехе, если CRM пр�
     try {
         await seedClear(page, dates);
         await page.evaluate(() => { window.calendarProxy.$API.supplier.schedule.remove = async () => ({ data: true }); });
-        await page.getByRole('button', { name: 'Очистить всё расписание', exact: true }).click();
+        await openClearAll(page);
         await page.getByRole('button', { name: 'Подтвердить очистку всех складов', exact: true }).click();
         await page.getByRole('heading', { name: 'Очистка остановлена', exact: true }).waitFor();
         assert.match(await page.getByRole('alert').textContent(), /Очистка не подтверждена полностью/);

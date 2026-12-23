@@ -9,7 +9,7 @@ const names = ['scheduleDay', 'parseScheduleDay', 'addScheduleDays', 'scheduleWe
     'nextScheduleDelivery', 'scheduleTimestamp', 'scheduleHourLabel', 'scheduleEventToDraft', 'scheduleDraftPayload',
     'validateScheduleDraft', 'buildScheduleWeek', 'copyScheduleDrafts', 'findScheduleConflicts', 'makeSchedulePlan',
     'createScheduleAdapter', 'runSchedulePlan', 'reconcileSchedulePlan', 'findScheduleProxy', 'scheduleFingerprint', 'describeScheduleRequestError', 'makeScheduleClearPlan',
-    'missingScheduleCopies'];
+    'missingScheduleCopies', 'scheduleClearDates'];
 const source = readFileSync(resolve(__dirname, '../adeo.user.js'), 'utf8').replace(
     '    installLoadingProgress();', `    globalThis.calendar = { ${names.join(',')} }; return;`
 );
@@ -390,6 +390,32 @@ test('Очистка охватывает все склады, удаляет п
     assert.equal(job.futureCount, 5);
     assert.deepEqual(Array.from(job.operations, operation => [operation.event.id, operation.future]), [[3, true], [9, true], [6, false], [5, true]]);
     assert.ok(job.operations.every(operation => operation.type === 'remove' && operation.boundary === '2026-10-27'));
+});
+
+test('Календарь очистки показывает текущую неделю и ещё три с переходом через Новый год', () => {
+    for (const today of ['2026-12-28', '2026-12-31', '2027-01-03']) {
+        const dates = api.scheduleClearDates(today);
+        assert.equal(dates.length, 28);
+        assert.equal(dates[0], '2026-12-28');
+        assert.equal(dates[27], '2027-01-24');
+        assert.equal(new Set(dates).size, 28);
+    }
+});
+
+test('Выбор дат удаляет только отдельные отправки всех складов в пределах четырёх недель', () => {
+    const today = '2026-12-30';
+    const events = [
+        event(1, '2026-12-29'), event(2, today), event(3, '2027-01-03', { weeklyScheduleId: 77 }),
+        event(4, '2027-01-10', { weeklyScheduleId: 77 }), event(5, '2027-01-24', { weeklyScheduleId: 77 }),
+        event(6, '2027-01-03', { weeklyScheduleId: 0, nfile: null }), event(7, '2027-01-25'),
+        event(8, '2027-01-24', { nfile: 8 })
+    ];
+    assert.equal(api.makeScheduleClearPlan(events, 127, today, new Set()).operations.length, 0);
+    const days = new Set(['2026-12-29', today, '2027-01-03', '2027-01-24', '2027-01-25']);
+    const job = api.makeScheduleClearPlan(events, 127, today, days);
+    assert.deepEqual([...job.clearDays], ['2027-01-03', '2027-01-24']);
+    assert.deepEqual(Array.from(job.operations, op => [op.event.id, op.future]), [[3, false], [6, false], [5, false], [8, false]]);
+    assert.ok(api.makeScheduleClearPlan(events, 127, today).operations.some(op => op.event.id === 7));
 });
 
 test('Очистка пустого или исторического расписания не создаёт запросов удаления', () => {

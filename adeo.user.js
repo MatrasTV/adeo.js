@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ADEO — прайсы и расписание поставщиков
 // @namespace    admin.adeo.pro
-// @version      3.7.2
+// @version      3.8.0
 // @description  Работа с прайсами и мастер расписания поставщиков CRM
 // @author       MatrasTV
 // @icon         https://github.com/MatrasTV.png?size=128
@@ -2428,6 +2428,7 @@
 
     // Календарные дни считаем отдельно от времени: переход часового пояса не меняет срок доставки.
     const SCHEDULE_WEEKDAYS = ['Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота', 'Воскресенье'];
+    const SCHEDULE_SHORT_WEEKDAYS = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
     let scheduleDraftSequence = 0;
     const schedulePad = value => String(value).padStart(2, '0');
 
@@ -2723,28 +2724,37 @@
         return { operations, skipped, index: 0, created: 0, deleted: 0, uncertain: false, error: '' };
     }
 
-    function makeScheduleClearPlan(events, supplierId, today = scheduleDay()) {
+    function scheduleClearDates(today) {
+        const monday = addScheduleDays(today, -scheduleWeekday(today));
+        return Array.from({ length: 28 }, (_, index) => addScheduleDays(monday, index));
+    }
+
+    // Только null означает полную очистку. Пустой выбор не должен удалять ничего.
+    function makeScheduleClearPlan(events, supplierId, today = scheduleDay(), selectedDays = null) {
         parseScheduleDay(today);
-        const weekly = new Map(), once = new Map();
+        const clearDays = selectedDays === null ? null : new Set(scheduleClearDates(today).filter(day => day > today && selectedDays.has(day)));
+        const weekly = new Map(), individual = new Map();
         let futureCount = 0;
         for (const event of events) {
             if (event.supplierId != null && String(event.supplierId) !== String(supplierId)) throw new Error('В расписании найдены записи другого поставщика. Очистка отменена.');
             if (event.id === null || event.id === undefined) throw new Error('В записи отсутствует номер. Очистка отменена.');
-            if (scheduleDay(event.ordersAcceptedAt) <= today) continue;
+            const day = scheduleDay(event.ordersAcceptedAt);
+            if (day <= today || (clearDays && !clearDays.has(day))) continue;
             futureCount++;
-            if (isWeeklySchedule(event)) {
+            if (!clearDays && isWeeklySchedule(event)) {
                 const key = String(event.weeklyScheduleId);
                 const previous = weekly.get(key);
                 if (!previous || new Date(event.ordersAcceptedAt) < new Date(previous.ordersAcceptedAt)) weekly.set(key, event);
-            } else once.set(String(event.id), event);
+            } else individual.set(String(event.id), event);
         }
         const boundary = addScheduleDays(today, 1);
         const operations = [
             ...[...weekly.values()].map(event => ({ type: 'remove', event, future: true, boundary })),
-            ...[...once.values()].map(event => ({ type: 'remove', event, future: false, boundary }))
+            ...[...individual.values()].map(event => ({ type: 'remove', event, future: false, boundary }))
         ].sort((a, b) => new Date(a.event.ordersAcceptedAt) - new Date(b.event.ordersAcceptedAt));
         return { operations, skipped: 0, index: 0, created: 0, deleted: 0, uncertain: false, error: '',
-            clearing: true, supplierId, ruleCount: weekly.size, onceCount: once.size, futureCount };
+            clearing: true, clearDays, supplierId, ruleCount: weekly.size,
+            onceCount: [...individual.values()].filter(event => !isWeeklySchedule(event)).length, futureCount };
     }
 
     // Проверяем конкретную дату: наличие еженедельного правила не гарантирует отправку в праздник.
@@ -2912,6 +2922,15 @@
             .adeo-schedule-settings{padding:12px 16px;background:white;border:1px solid #e0e7f1;border-radius:8px;margin:12px 0}.adeo-schedule-settings>summary{cursor:pointer;font:13px/1.5 Arial,sans-serif;color:#536e91}.adeo-schedule-settings>.adeo-schedule-box{border:0;padding:16px 0 0;margin:0}.adeo-schedule-settings[open]>summary{margin-bottom:4px}.adeo-schedule-bulkbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:12px 0 16px}.adeo-schedule-bulkbar .adeo-schedule-button{min-height:32px;padding:6px 10px;font-size:12px}
             .adeo-schedule-conflict{background:white;border:1px solid #dce4ee;border-radius:9px;padding:16px 18px;margin:12px 0}.adeo-schedule-conflict-head{display:grid;grid-template-columns:minmax(145px,1fr) minmax(180px,1.2fr) minmax(180px,1fr);align-items:center;gap:18px}.adeo-schedule-conflict-head strong{font-size:14px}.adeo-schedule-conflict-head .adeo-schedule-field{margin:0}.adeo-schedule-conflict-details{margin-top:12px}.adeo-schedule-conflict-details>summary{cursor:pointer;color:#536e91;font:13px/1.5 Arial,sans-serif;padding:5px 0}.adeo-schedule-history{border-top:1px dashed #dfe5ed;padding-top:8px}.adeo-schedule-warning{color:#8a5c21;background:#fff8e9;border:1px solid #efdfb9;border-radius:6px;padding:9px 12px;margin:10px 0;font:13px/1.5 Arial,sans-serif}
             .adeo-schedule-table-wrap{overflow:auto;margin-top:8px;max-height:340px}.adeo-schedule-table{border-collapse:collapse;width:100%;font:13px/1.5 Arial,sans-serif;white-space:nowrap}.adeo-schedule-table th,.adeo-schedule-table td{text-align:left;padding:8px 12px;border:0;border-bottom:1px solid #e8edf4;background:white;color:#50627b;font:13px/1.5 Arial,sans-serif}.adeo-schedule-table th{font-weight:600;background:#f3f6fa;color:#516781;position:sticky;top:0}.adeo-schedule-table td:first-child{font-weight:600;color:#294360}
+            .adeo-clear-modes{margin-bottom:14px}
+            .adeo-clear-calendar{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px;margin:14px 0;text-align:center}
+            .adeo-clear-calendar>span{font-size:13px;font-weight:600;color:#52637a}
+            .adeo-clear-calendar button{display:grid;place-content:center;gap:3px;padding:7px 0;font-weight:600;font-variant-numeric:tabular-nums}
+            .adeo-clear-calendar small{font:12px/1.3 Arial,sans-serif}
+            .adeo-clear-calendar button:disabled{opacity:1;color:#8592a6;border-color:#e1e6ee;background:#f1f3f7}
+            .adeo-clear-calendar button[aria-current="date"]{border-color:#7999bc;color:#36597e}
+            .adeo-clear-calendar button[aria-pressed="true"]{background:#e8f2ff;color:#1158a1;border-color:#1976d2;box-shadow:inset 0 0 0 1px #1976d2}
+            @media(max-width:600px){.adeo-clear-calendar{gap:3px}.adeo-clear-calendar button{font-size:12px}.adeo-clear-calendar small{font-size:11px}.adeo-clear-calendar small[data-count]{font-size:0}.adeo-clear-calendar small[data-count]::after{content:attr(data-count);font-size:11px}}
             .adeo-schedule-progress{width:100%;height:14px;accent-color:#1976d2;margin:10px 0}.adeo-schedule-progress-panel{padding:20px;border:1px solid #dce5ef;background:white;border-radius:9px}
             @media(max-width:1100px){.adeo-schedule-grid{grid-template-columns:repeat(7,minmax(180px,1fr))}.adeo-schedule-grid.copy{grid-template-columns:1fr}.adeo-schedule-template .adeo-schedule-row{gap:10px;grid-template-columns:22px minmax(100px,1fr) 130px minmax(250px,2fr) auto}.adeo-schedule-row-tools{gap:4px}}
             @media(max-width:820px){.adeo-schedule-overlay{padding:8px}.adeo-schedule-modal{max-width:calc(100vw - 16px);max-height:calc(100dvh - 16px)}.adeo-schedule-content{padding:16px}.adeo-schedule-header{padding:14px 16px}.adeo-schedule-steps{padding:11px 16px;gap:6px}.adeo-schedule-step{font-size:12px}.adeo-schedule-setup-days{grid-template-columns:1fr}.adeo-schedule-conflict-head{grid-template-columns:1fr 1fr}.adeo-schedule-conflict-head>.adeo-schedule-field{grid-column:1/-1}.adeo-schedule-footer{padding:12px 16px}.adeo-schedule-template .adeo-schedule-row{grid-template-columns:25px 1fr 1fr}.adeo-schedule-template .adeo-schedule-row-delivery{grid-column:2/-1}.adeo-schedule-template .adeo-schedule-row-tools{grid-column:2/-1}.adeo-schedule-toolbar{top:-16px}.adeo-schedule-mode .adeo-schedule-button{padding:16px}.adeo-schedule-danger-zone{align-items:start}.adeo-schedule-grid.copy .adeo-schedule-row>summary{grid-template-columns:1fr}}
@@ -2950,6 +2969,7 @@
             phase: 'loading', mode: initialMode === 'clear' ? 'clear' : '', startDate: addScheduleDays(scheduleDay(), 1), sourceDate: addScheduleDays(scheduleDay(), 1),
             targetDate: addScheduleDays(scheduleDay(), 2), repeatWeekly: true, nfile: null, storages: [], orderDays: [0, 1, 2, 3, 4], deliveryDays: [0, 1, 2, 3, 4],
             template: [{ uid: String(++scheduleDraftSequence), sendTime: '09:00', leadDays: 1, deliveryHour: 15, haveDelivery: true }],
+            clearAll: false, clearDays: new Set(),
             groups: [], events: [], decisions: {}, snapshot: '', dirty: false, busy: false, error: '', job: null
         };
         const overlay = scheduleElement('div', null, 'adeo-schedule-overlay');
@@ -3062,7 +3082,7 @@
                 const input = check(choices, name, state[property].includes(day), checked => {
                     apply(checked ? [...state[property], day].sort() : state[property].filter(value => value !== day));
                 }, delivery && day === 6);
-                input.parentElement.querySelector('span').textContent = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'][day];
+                input.parentElement.querySelector('span').textContent = SCHEDULE_SHORT_WEEKDAYS[day];
                 input.parentElement.title = name;
             });
             box.append(choices);
@@ -3412,27 +3432,84 @@
             } finally { setBusy(false); render(); }
         }
 
+        function renderClearCalendar(today) {
+            const dates = scheduleClearDates(today);
+            const byDay = new Map(dates.map(day => [day, []]));
+            for (const event of state.events) {
+                const day = scheduleDay(event.ordersAcceptedAt);
+                byDay.get(day)?.push(event);
+            }
+            state.clearDays = new Set(dates.filter(day => day > today && byDay.get(day).length && state.clearDays.has(day)));
+            const grid = scheduleElement('div', null, 'adeo-clear-calendar');
+            for (const label of SCHEDULE_SHORT_WEEKDAYS) grid.append(scheduleElement('span', label));
+            const preview = scheduleElement('div');
+            content.append(grid, preview);
+            const confirm = button(footer, 'Подтвердить очистку выбранных дней', () => commitClear(today), 'danger');
+            function updatePreview() {
+                const events = [...state.clearDays].flatMap(day => byDay.get(day));
+                const plan = makeScheduleClearPlan(events, supplierId, today, state.clearDays);
+                confirm.disabled = !plan.operations.length;
+                preview.replaceChildren(scheduleElement('div', `Выбрано дней: ${state.clearDays.size}. К удалению: ${scheduleEntryCount(plan.operations.length)}.`, 'adeo-schedule-summary'));
+                if (plan.operations.length) scheduleTable(preview, plan.operations.map(({ event }) => ({
+                    event, label: isWeeklySchedule(event) ? 'Еженедельная · только эта дата' : 'Удалить разовую'
+                })));
+            }
+            for (const [day, entries] of byDay) {
+                const count = entries.length;
+                const cell = button(grid, displayScheduleDay(day, false), () => {
+                    if (state.clearDays.has(day)) state.clearDays.delete(day);
+                    else state.clearDays.add(day);
+                    cell.setAttribute('aria-pressed', String(state.clearDays.has(day)));
+                    updatePreview();
+                });
+                cell.disabled = day <= today || !count;
+                cell.setAttribute('aria-pressed', String(state.clearDays.has(day)));
+                cell.setAttribute('aria-label', `${SCHEDULE_WEEKDAYS[scheduleWeekday(day)]}, ${displayScheduleDay(day)}, ${scheduleEntryCount(count)}`);
+                if (day === today) cell.setAttribute('aria-current', 'date');
+                const detail = scheduleElement('small', count ? scheduleEntryCount(count) : '—');
+                if (count) detail.dataset.count = String(count);
+                cell.append(detail);
+            }
+            updatePreview();
+        }
+
         function renderClearConfirm() {
-            const plan = makeScheduleClearPlan(state.events, supplierId);
+            const today = scheduleDay();
+            const modes = scheduleElement('div', null, 'adeo-schedule-flex adeo-clear-modes');
+            for (const [all, label] of [[false, 'Конкретные дни'], [true, 'Очистить всё']]) {
+                const active = all === state.clearAll;
+                const choice = button(modes, label, () => {
+                    if (active) return;
+                    state.clearAll = all; render();
+                }, active ? 'primary' : '');
+                choice.setAttribute('aria-pressed', String(active));
+            }
+            content.append(modes);
+            button(footer, 'Отмена', close);
+            if (!state.clearAll) {
+                note(content, 'Выберите будущие даты отправки для всех складов. Под датой указано число записей. Повторы в другие дни сохранятся.');
+                renderClearCalendar(today);
+                return;
+            }
+            const plan = makeScheduleClearPlan(state.events, supplierId, today);
             content.append(scheduleElement('h3', 'Очистка всего будущего расписания'));
-            note(content, `Поставщик: ${proxy.supplier.cella || supplierId}. Все склады, начиная с ${displayScheduleDay(addScheduleDays(scheduleDay(), 1))}.`);
+            note(content, `Поставщик: ${proxy.supplier.cella || supplierId}. Все склады, начиная с ${displayScheduleDay(addScheduleDays(today, 1))}.`);
             note(content, 'Будут удалены разовые отправки и прекращены все показанные еженедельные повторы. Сегодняшние и прошедшие записи сохранятся.');
             content.append(scheduleElement('p', `Еженедельных правил: ${plan.ruleCount}. Разовых записей: ${plan.onceCount}. Будущих отправок в загруженном расписании: ${plan.futureCount}.`, 'adeo-schedule-summary'));
             if (plan.operations.length) scheduleTable(content, plan.operations.map(operation => ({ event: operation.event, label: operation.future ? 'Прекратить повторы' : 'Удалить разовую' })));
             if (!plan.operations.length) note(content, 'В загруженном расписании нет будущих записей для удаления.');
-            button(footer, 'Отмена', close);
-            if (plan.operations.length) button(footer, 'Подтвердить очистку всех складов', commitClear, 'danger');
+            if (plan.operations.length) button(footer, 'Подтвердить очистку всех складов', () => commitClear(today), 'danger');
         }
 
-        async function commitClear() {
+        async function commitClear(today) {
             assertContext();
-            const job = makeScheduleClearPlan(state.events, supplierId);
+            const job = makeScheduleClearPlan(state.events, supplierId, today, state.clearAll ? null : state.clearDays);
             if (!job.operations.length) throw new Error('Будущих записей для удаления нет.');
             setBusy(true);
             try {
                 const latest = await adapter.list(supplierId);
-                if (scheduleFingerprint(latest) !== state.snapshot) {
-                    state.events = latest; state.snapshot = scheduleFingerprint(latest); render();
+                if (scheduleFingerprint(latest) !== state.snapshot || today !== scheduleDay()) {
+                    state.events = latest; state.snapshot = scheduleFingerprint(latest);
                     throw new Error('Расписание изменилось после открытия окна очистки. Проверьте обновлённый список и подтвердите очистку заново.');
                 }
                 state.job = job; state.dirty = true; state.phase = 'saving'; render();
@@ -3462,7 +3539,11 @@
                 await runSchedulePlan(state.job, adapter, assertContext, renderProgress);
                 if (state.job.clearing) {
                     const remaining = await adapter.list(supplierId);
-                    if (remaining.some(event => scheduleDay(event.ordersAcceptedAt) > scheduleDay())) {
+                    const days = state.job.clearDays;
+                    if (days && remaining.some(event => days.has(scheduleDay(event.ordersAcceptedAt)))) {
+                        throw new Error('В выбранные дни остались отправки. Проверьте расписание. Повторное удаление автоматически не выполняется.');
+                    }
+                    if (!days && remaining.some(event => scheduleDay(event.ordersAcceptedAt) > scheduleDay())) {
                         throw new Error('После очистки CRM всё ещё возвращает будущие записи. Очистка не подтверждена полностью. Проверьте результат; новые или оставшиеся записи автоматически не удаляются.');
                     }
                 }
@@ -3486,8 +3567,9 @@
 
         function renderJob() {
             const job = state.job;
+            const cleared = job.clearDays ? 'Выбранные дни очищены' : 'Будущее расписание очищено';
             const title = job.clearing
-                ? (state.phase === 'done' ? 'Будущее расписание очищено' : state.phase === 'failed' ? 'Очистка остановлена' : 'Очистка расписания')
+                ? (state.phase === 'done' ? cleared : state.phase === 'failed' ? 'Очистка остановлена' : 'Очистка расписания')
                 : (state.phase === 'done' ? 'Расписание сохранено' : state.phase === 'failed' ? 'Сохранение остановлено' : 'Сохранение расписания');
             content.append(scheduleElement('h3', title));
             const label = scheduleElement('p'); label.dataset.scheduleProgressLabel = ''; label.setAttribute('role', 'status'); label.setAttribute('aria-live', 'polite'); content.append(label);
@@ -3539,7 +3621,7 @@
                 content.append(modes);
                 const dangerZone = scheduleElement('div', null, 'adeo-schedule-danger-zone');
                 note(dangerZone, 'Нужно удалить будущие отправки? Очистка доступна отдельно и требует подтверждения.');
-                button(dangerZone, 'Очистить всё расписание', prepareClear, 'danger'); content.append(dangerZone); return;
+                button(dangerZone, 'Очистить расписание', prepareClear, 'danger'); content.append(dangerZone); return;
             }
             if (state.phase === 'setup') { button(footer, 'Назад', () => { state.phase = 'choose'; render(); }); renderSetup(); }
             else if (state.phase === 'template') {
@@ -3954,7 +4036,7 @@
                     toolbar.append(button);
                 }
                 if (!calendar.querySelector('.adeo-schedule-clear')) {
-                    const button = scheduleElement('button', 'Очистить всё расписание', 'adeo-schedule-clear'); button.type = 'button';
+                    const button = scheduleElement('button', 'Очистить расписание', 'adeo-schedule-clear'); button.type = 'button';
                     button.addEventListener('click', () => openScheduleWizard(calendar, button, 'clear').catch(error => alert(error.message)));
                     toolbar.append(button);
                 }
